@@ -12,6 +12,10 @@ body {
     background-image: url("../images/pixel_clouds.png");
 }
 
+.body-2 {
+    background-image: url("../images/black.png");
+}
+
 .container {
     background-color: var(--beige);
     width: 900px;
@@ -68,6 +72,10 @@ body {
     flex: 2;
 }
 
+.divider-full{
+    place-items: center;
+}
+
 .link-table{
     display: flex;
     justify-content: center;
@@ -98,7 +106,38 @@ body {
 
 }
 
+.footer-text{
+    background-color: var(--dark-blue);
+    color: white;
+    text-align: center;
+    margin: 0px;
+    border-top:4px solid var(--dark-blue);
+    font-size: 14px;
+    font-weight: 500;
+
+}
+
 .body-text{
     margin: 10px;
     font-size: 18px;
+}
+
+.article-text{
+    margin: 22px;
+    font-size: 22px;
+    font-weight: bold;
+}
+
+.hidden-text{
+    color: white;
+}
+
+.center-png{
+    display: block;
+    margin: 0 auto;
+    
+}
+
+.justify-content{
+    justify-content: center;
 }
