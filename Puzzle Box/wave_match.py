@@ -67,7 +67,7 @@ AMP_TOLERANCE = 2
 FREQ_TOLERANCE = 2
 # When solved, show the target numbers and lock your wave exactly onto the target
 # (so the screen and the final diagnostics always show the true values).
-SNAP_ON_MATCH = True
+SNAP_ON_MATCH = False
 INTRO_SECONDS = 8.0      # how long the SIGNAL LOST text stays up before the game begins
 DIV_X, DIV_Y = 10, 8     # graticule divisions
 
