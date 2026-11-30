@@ -35,11 +35,14 @@ MOSFET_2_PIN = 26
 
 CODE_1 = "344297267760"  # Replace with your first code.
 CODE_2 = "2001"  # Replace with your second code.
-RESET_SEQUENCE = "8888*"
+RESET_DIGITS = "8888"
 RESET_FLAG_PATH = "/tmp/puzzle_box_reset.flag"
 PULSE_SECONDS = 1.0
 POLL_INTERVAL = 0.02
 MAX_CODE_LENGTH = 12
+
+STAR_KEYS = {"*", " "}
+HASH_KEYS = {"#", "\n", "\r"}
 
 
 def trigger_reset():
@@ -108,7 +111,7 @@ def main():
         pulse_end[mosfet_2] = None
 
     entered = ""
-    recent_keys = ""
+    trailing_digits = ""
 
     # Discard any presses queued before the script started.
     try:
@@ -136,17 +139,17 @@ def main():
                     if key is None:
                         break
 
-                    recent_keys = (recent_keys + key)[-len(RESET_SEQUENCE):]
-                    if recent_keys == RESET_SEQUENCE:
-                        entered = ""
-                        recent_keys = ""
-                        trigger_reset()
-                        continue
-
-                    if key == "*":
-                        entered = ""
-                        print("Input cleared", flush=True)
-                    elif key == "#":
+                    if key in STAR_KEYS:
+                        if trailing_digits == RESET_DIGITS:
+                            entered = ""
+                            trailing_digits = ""
+                            trigger_reset()
+                        else:
+                            entered = ""
+                            trailing_digits = ""
+                            print("Input cleared", flush=True)
+                    elif key in HASH_KEYS:
+                        trailing_digits = ""
                         output = outputs.get(entered)
                         if output is not None:
                             try:
@@ -158,8 +161,10 @@ def main():
                         else:
                             print("Invalid code", flush=True)
                         entered = ""
-                    elif len(entered) < MAX_CODE_LENGTH:
-                        entered += key
+                    else:
+                        trailing_digits = (trailing_digits + key)[-len(RESET_DIGITS):]
+                        if len(entered) < MAX_CODE_LENGTH:
+                            entered += key
             except OSError as err:
                 # Loose connector or bus glitch: report it and keep running.
                 print(f"I2C error: {err}", flush=True)
