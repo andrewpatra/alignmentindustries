@@ -3,11 +3,9 @@
 After 15 minutes without a switch press, wave_match is stopped and the display is
 blanked again until the next press.
 
-The display is blanked with DPMS (wlopm) instead of removing the output with
-wlr-randr, so pygame/SDL (running via XWayland) never loses its output and
-crashes with BadRROutput.
-
-Setup: sudo apt install wlopm
+When the microswitch is pressed, wave_match is launched first while keeping the
+display blanked during startup (or for a brief startup grace period), then the
+display is turned on once the game is up.
 """
 
 import glob
@@ -22,66 +20,70 @@ from gpiozero import DigitalInputDevice
 DISPLAY_OUTPUT = "DSI-1"
 GPIO_PIN = 24
 INACTIVITY_TIMEOUT = 15 * 60
+STARTUP_BLANK_SECONDS = 2.0  # keep display dark briefly while wave_match starts
 WAVE_MATCH_PATH = "/home/hericus/Desktop/alignmentindustries/Puzzle Box/wave_match.py"
 KEYPAD_PATH = "/home/hericus/Desktop/alignmentindustries/Puzzle Box/keypad.py"
 
 
-def _wayland_env():
-    """Ensure Wayland/XDG runtime variables are present even under boot services."""
+def _build_env():
     env = os.environ.copy()
     uid = os.geteuid()
-    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
-    if "WAYLAND_DISPLAY" not in env:
-        runtime_dir = env["XDG_RUNTIME_DIR"]
-        if os.path.isdir(runtime_dir):
-            sockets = sorted(
-                name for name in os.listdir(runtime_dir)
-                if name.startswith("wayland-") and not name.endswith(".lock")
-            )
-            if sockets:
-                env["WAYLAND_DISPLAY"] = sockets[0]
-            else:
-                env["WAYLAND_DISPLAY"] = "wayland-0"
+    runtime_dir = env.get("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    env.setdefault("XDG_RUNTIME_DIR", runtime_dir)
+    if "WAYLAND_DISPLAY" not in env and os.path.isdir(runtime_dir):
+        sockets = sorted(
+            name for name in os.listdir(runtime_dir)
+            if name.startswith("wayland-") and not name.endswith(".lock")
+        )
+        if sockets:
+            env["WAYLAND_DISPLAY"] = sockets[0]
     return env
 
 
-def _try_backlight(enabled):
-    """Fallback backlight control via sysfs if wlopm is unavailable or fails."""
-    bl_paths = sorted(glob.glob("/sys/class/backlight/*/bl_power"))
-    if not bl_paths:
+def _try_wlopm(enabled, env):
+    command = ["wlopm", "--on" if enabled else "--off", DISPLAY_OUTPUT]
+    try:
+        res = subprocess.run(
+            command,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if res.returncode == 0 and "failed" not in (res.stderr or "").lower():
+            return True
+        detail = (res.stderr or res.stdout or f"exit {res.returncode}").strip()
+        print(f"wlopm note: {detail}", file=sys.stderr, flush=True)
         return False
-    # In Linux backlight sysfs: 0 = unblank/on, 4 = power off
-    val = "0\n" if enabled else "4\n"
-    changed = False
-    for path in bl_paths:
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        print(f"wlopm unavailable: {exc}", file=sys.stderr, flush=True)
+        return False
+
+
+def _try_backlight(enabled):
+    """Fallback using /sys/class/backlight/*/bl_power (0=on, 4=off)."""
+    bl_power_files = sorted(glob.glob("/sys/class/backlight/*/bl_power"))
+    if not bl_power_files:
+        return False
+    target = "0\n" if enabled else "4\n"
+    ok = False
+    for path in bl_power_files:
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(val)
-            changed = True
-        except OSError:
-            continue
-    return changed
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(target)
+            ok = True
+        except OSError as exc:
+            print(f"Backlight write failed ({path}): {exc}", file=sys.stderr, flush=True)
+    return ok
 
 
 def set_display(enabled):
-    """Attempt to power the display on/off; only report 'off' if a method succeeds."""
-    env = _wayland_env()
-    command = ["wlopm", "--on" if enabled else "--off", DISPLAY_OUTPUT]
-    try:
-        subprocess.run(command, env=env, check=True, timeout=10)
+    env = _build_env()
+    if _try_wlopm(enabled, env) or _try_backlight(enabled):
         print(f"Display {'on' if enabled else 'off'}", flush=True)
         return True
-    except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired) as exc:
-        print(f"wlopm failed ({exc}); trying backlight fallback", file=sys.stderr, flush=True)
-
-    if _try_backlight(enabled):
-        print(f"Display {'on' if enabled else 'off'} (via backlight)", flush=True)
-        return True
-
-    state_label = "on" if enabled else "off"
     print(
-        f"Warning: could not confirm display {state_label} on {DISPLAY_OUTPUT}; "
-        f"check WAYLAND_DISPLAY/XDG_RUNTIME_DIR or backlight permissions.",
+        f"Display {'on' if enabled else 'off'} skipped (power control unsupported or blocked)",
         file=sys.stderr,
         flush=True,
     )
@@ -134,6 +136,7 @@ def main():
     processes = []
     display_enabled = True
     wave_running = False
+    unblank_at = None
     with DigitalInputDevice(GPIO_PIN, pull_up=True, bounce_time=0.1) as trigger:
         previous_state = trigger.is_active
         last_press = None
@@ -149,18 +152,28 @@ def main():
 
                 if current_state and not previous_state:
                     last_press = now
-                    if not display_enabled and set_display(True):
-                        display_enabled = True
                     if not wave_running:
                         processes.append(start_app("wave_match.py", WAVE_MATCH_PATH))
                         wave_running = True
-                        print("Microswitch pressed: wave_match.py started", flush=True)
+                        # Keep display blanked briefly while wave_match initializes
+                        if not display_enabled:
+                            unblank_at = now + STARTUP_BLANK_SECONDS
+                        print("Microswitch pressed: wave_match.py starting", flush=True)
                     else:
+                        if not display_enabled and set_display(True):
+                            display_enabled = True
                         print("Microswitch pressed: inactivity timer reset", flush=True)
                 previous_state = current_state
 
+                # Turn display on once the startup grace period has elapsed
+                if unblank_at is not None and now >= unblank_at:
+                    unblank_at = None
+                    if not display_enabled and set_display(True):
+                        display_enabled = True
+
                 if wave_running and last_press is not None and now - last_press >= INACTIVITY_TIMEOUT:
                     print("15 minutes without a press: resetting", flush=True)
+                    unblank_at = None
                     if set_display(False):
                         display_enabled = False
                     force_kill_wave_match()
