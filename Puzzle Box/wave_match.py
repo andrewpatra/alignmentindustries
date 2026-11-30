@@ -15,7 +15,7 @@ Controls
                     1 / 2 / 3 = sine / square / saw
                     Enter or Space = restart (on the final screen)
                     Esc or Q = quit
-  Touch / mouse   : tap the final screen to restart
+  Touch / mouse   : ignored
 
 Setup (Raspberry Pi OS)
   sudo apt install python3-pygame python3-gpiozero
@@ -41,6 +41,7 @@ FPS = 30
 # Encoder pins (a, b). If a knob turns the wrong way, swap its two pins.
 AMP_PINS = (17, 18)
 FREQ_PINS = (27, 21)
+ENCODER_BOUNCE_TIME = 0.0015  # 1.5 ms contact-bounce filter (in seconds)
 
 # 3-position rotary selector switch for the wave type (BCM pin numbers).
 # Wire the switch's COMMON pin to GND and each position's pin to the GPIO below.
@@ -55,6 +56,7 @@ SCROLL_SPEED = 0.03      # screen-widths per second (0 = frozen trace)
 NOISE = 0.4              # px of vertical fuzz on the beam
 WOBBLE = 0.005           # slow analog amplitude / baseline drift
 FADE = 0.50              # phosphor decay per frame (lower = longer afterglow)
+EASE_SPEED = 18.0        # smoothing rate for displayed amp/freq steps
 ALIGN_THRESHOLD = 0.35   # px (at 10 px per amp unit); smaller = stricter
 GREEN_DELAY = 0.8        # a match must be held this long before the screen turns green
                          # (so sweeping a knob past the answer can't reveal it)
@@ -98,6 +100,14 @@ def lerp_color(a, b, k):
     return tuple(int(a[i] + (b[i] - a[i]) * k) for i in range(3))
 
 
+def ease_step(cur, target, dt, speed=EASE_SPEED):
+    """Smoothly glide `cur` toward `target` over `dt` seconds."""
+    if abs(target - cur) < 0.02:
+        return float(target)
+    alpha = 1.0 - math.exp(-speed * max(0.0, dt))
+    return cur + (target - cur) * alpha
+
+
 # ============================== HARDWARE ==============================
 class Hardware:
     """Rotary encoders (and optional switches) via gpiozero."""
@@ -113,10 +123,22 @@ class Hardware:
             from gpiozero import RotaryEncoder
 
             # Amplitude: GPIO 17 & 18
-            self.amp_enc = RotaryEncoder(a=AMP_PINS[0], b=AMP_PINS[1], wrap=False, max_steps=200)
+            self.amp_enc = RotaryEncoder(
+                a=AMP_PINS[0],
+                b=AMP_PINS[1],
+                wrap=False,
+                max_steps=200,
+                bounce_time=ENCODER_BOUNCE_TIME,
+            )
             self.amp_enc.steps = 50  # Starts at 5.0
             # Frequency: GPIO 27 & 21
-            self.freq_enc = RotaryEncoder(a=FREQ_PINS[0], b=FREQ_PINS[1], wrap=False, max_steps=200)
+            self.freq_enc = RotaryEncoder(
+                a=FREQ_PINS[0],
+                b=FREQ_PINS[1],
+                wrap=False,
+                max_steps=200,
+                bounce_time=ENCODER_BOUNCE_TIME,
+            )
             self.freq_enc.steps = 50  # Starts at 5.0
             self.hw_available = True
         except Exception as e:
@@ -230,14 +252,15 @@ class Game:
         # ---- state ----
         self.hw = Hardware()
         self.t0 = time.time()
+        self.last_update = self.t0
         self.intro_start = self.t0
         self.state = STATE_START
         self.shape = "sine"
         self.last_switch_shape = None
         self.amp_steps = 50
         self.freq_steps = 50
-        self.disp_amp = 50   # what the screen shows (= knobs, or the target when snapped)
-        self.disp_freq = 50
+        self.disp_amp = 50.0   # smoothed display value (steps units)
+        self.disp_freq = 50.0
         self.level = 0
         self.results = []
         self.matched = False      # True once the match has been held for GREEN_DELAY
@@ -350,8 +373,11 @@ class Game:
         self.hold_start = None
 
     def next_level(self):
-        # record the (exactly matched) settings for the final diagnostics
-        self.results.append((self.shape, self.disp_amp / 10, self.disp_freq / 10))
+        # record the exact matched/target settings for the final diagnostics
+        tgt_shape, tgt_amp, tgt_freq = LEVELS[self.level]
+        rec_amp = tgt_amp if SNAP_ON_MATCH else self.amp_steps
+        rec_freq = tgt_freq if SNAP_ON_MATCH else self.freq_steps
+        self.results.append((self.shape, rec_amp / 10, rec_freq / 10))
         self.matched = False
         self.range_start = None
         self.hold_start = None
@@ -382,9 +408,7 @@ class Game:
                     self.shape = "saw"
                 elif ev.key in (pygame.K_RETURN, pygame.K_SPACE):
                     self.press_primary()
-            elif ev.type == pygame.MOUSEBUTTONDOWN:
-                if self.state == STATE_WON:
-                    self.start()
+            # Touch / mouse input is deliberately ignored (it must not restart the game).
         while self.hw.events:
             e = self.hw.events.popleft()
             if e == "next":
@@ -393,6 +417,9 @@ class Game:
 
     # ---------------- logic ----------------
     def update(self, now):
+        dt = max(0.0, now - self.last_update)
+        self.last_update = now
+
         hw = self.hw.read()
         if hw:
             self.amp_steps, self.freq_steps = hw
@@ -406,10 +433,14 @@ class Game:
 
         if self.state == STATE_START and now - self.intro_start >= INTRO_SECONDS:
             self.start()  # intro text has been up long enough
-        self.disp_amp, self.disp_freq = self.amp_steps, self.freq_steps
+
+        target_amp, target_freq = float(self.amp_steps), float(self.freq_steps)
         if self.state != STATE_PLAY:
             self.matched = False
+            self.disp_amp = ease_step(self.disp_amp, target_amp, dt)
+            self.disp_freq = ease_step(self.disp_freq, target_freq, dt)
             return
+
         tgt_shape, tgt_amp, tgt_freq = LEVELS[self.level]
         in_range = (self.shape == tgt_shape
                     and abs(self.amp_steps - tgt_amp) <= AMP_TOLERANCE
@@ -425,13 +456,16 @@ class Game:
 
         if self.matched:
             if SNAP_ON_MATCH:
-                self.disp_amp, self.disp_freq = tgt_amp, tgt_freq
+                target_amp, target_freq = float(tgt_amp), float(tgt_freq)
             if self.hold_start is None:
                 self.hold_start = now
             if now - self.hold_start >= HOLD_SECONDS:
                 self.next_level()  # green screen stayed up long enough: move on
         else:
             self.hold_start = None
+
+        self.disp_amp = ease_step(self.disp_amp, target_amp, dt)
+        self.disp_freq = ease_step(self.disp_freq, target_freq, dt)
 
     # ---------------- drawing ----------------
     def build_points(self, shape, amp, freq, t, seed):
