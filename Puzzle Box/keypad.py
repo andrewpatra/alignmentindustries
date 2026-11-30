@@ -3,7 +3,8 @@
 
 Enter a code followed by #. Press * to clear the entered digits.
 Each valid code produces a one-second HIGH pulse on its output.
-Entering 8888* triggers a puzzle box reset via launch.py.
+Entering 8888* at any time (regardless of prior digits) triggers a puzzle box
+reset via launch.py.
 
 Wiring: keypad on I2C bus 1 (GPIO2 = SDA, GPIO3 = SCL), default address 0x4B.
 MOSFET inputs on BCM GPIO 13 and 26.
@@ -34,16 +35,17 @@ MOSFET_2_PIN = 26
 
 CODE_1 = "344297267760"  # Replace with your first code.
 CODE_2 = "2001"  # Replace with your second code.
-RESET_CODE = "8888"
+RESET_SEQUENCES = ("8888*", "8888 ")
 RESET_FLAG_PATH = "/tmp/puzzle_box_reset.flag"
 PULSE_SECONDS = 1.0
 POLL_INTERVAL = 0.02
 MAX_CODE_LENGTH = 12
+DEBUG_KEYS = True
 
 
 def trigger_reset():
     """Notify launch.py to reset the puzzle box state."""
-    print("Reset code 8888* entered: triggering puzzle reset", flush=True)
+    print("Reset sequence 8888* entered: triggering puzzle reset", flush=True)
     try:
         with open(RESET_FLAG_PATH, "w", encoding="utf-8") as fh:
             fh.write("8888*\n")
@@ -107,6 +109,8 @@ def main():
         pulse_end[mosfet_2] = None
 
     entered = ""
+    recent_keys = ""
+    max_seq_len = max(len(s) for s in RESET_SEQUENCES)
 
     # Discard any presses queued before the script started.
     try:
@@ -133,13 +137,20 @@ def main():
                     key = read_key(bus)
                     if key is None:
                         break
+
+                    if DEBUG_KEYS:
+                        print(f"[key] char={key!r} ord={ord(key)}", flush=True)
+
+                    recent_keys = (recent_keys + key)[-max_seq_len:]
+                    if any(recent_keys.endswith(seq) for seq in RESET_SEQUENCES):
+                        entered = ""
+                        recent_keys = ""
+                        trigger_reset()
+                        continue
+
                     if key == "*":
-                        if entered == RESET_CODE or entered.endswith(RESET_CODE):
-                            entered = ""
-                            trigger_reset()
-                        else:
-                            entered = ""
-                            print("Input cleared", flush=True)
+                        entered = ""
+                        print("Input cleared", flush=True)
                     elif key == "#":
                         output = outputs.get(entered)
                         if output is not None:
