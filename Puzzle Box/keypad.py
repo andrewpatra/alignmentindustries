@@ -3,8 +3,7 @@
 
 Enter a code followed by #. Press * to clear the entered digits.
 Each valid code produces a one-second HIGH pulse on its output.
-Entering 8888* at any time (regardless of prior digits) triggers a puzzle box
-reset via launch.py.
+Entering 8888* triggers a puzzle box reset via launch.py.
 
 Wiring: keypad on I2C bus 1 (GPIO2 = SDA, GPIO3 = SCL), default address 0x4B.
 MOSFET inputs on BCM GPIO 13 and 26.
@@ -35,19 +34,16 @@ MOSFET_2_PIN = 26
 
 CODE_1 = "344297267760"  # Replace with your first code.
 CODE_2 = "2001"  # Replace with your second code.
-RESET_DIGITS = "8888"
+RESET_CODE = "8888"
 RESET_FLAG_PATH = "/tmp/puzzle_box_reset.flag"
 PULSE_SECONDS = 1.0
 POLL_INTERVAL = 0.02
 MAX_CODE_LENGTH = 12
 
-STAR_KEYS = {"*", " "}
-HASH_KEYS = {"#", "\n", "\r"}
-
 
 def trigger_reset():
     """Notify launch.py to reset the puzzle box state."""
-    print("Reset sequence 8888* entered: triggering puzzle reset", flush=True)
+    print("Reset code 8888* entered: triggering puzzle reset", flush=True)
     try:
         with open(RESET_FLAG_PATH, "w", encoding="utf-8") as fh:
             fh.write("8888*\n")
@@ -111,7 +107,6 @@ def main():
         pulse_end[mosfet_2] = None
 
     entered = ""
-    trailing_digits = ""
 
     # Discard any presses queued before the script started.
     try:
@@ -138,18 +133,14 @@ def main():
                     key = read_key(bus)
                     if key is None:
                         break
-
-                    if key in STAR_KEYS:
-                        if trailing_digits == RESET_DIGITS:
+                    if key == "*":
+                        if entered == RESET_CODE or entered.endswith(RESET_CODE):
                             entered = ""
-                            trailing_digits = ""
                             trigger_reset()
                         else:
                             entered = ""
-                            trailing_digits = ""
                             print("Input cleared", flush=True)
-                    elif key in HASH_KEYS:
-                        trailing_digits = ""
+                    elif key == "#":
                         output = outputs.get(entered)
                         if output is not None:
                             try:
@@ -161,10 +152,8 @@ def main():
                         else:
                             print("Invalid code", flush=True)
                         entered = ""
-                    else:
-                        trailing_digits = (trailing_digits + key)[-len(RESET_DIGITS):]
-                        if len(entered) < MAX_CODE_LENGTH:
-                            entered += key
+                    elif len(entered) < MAX_CODE_LENGTH:
+                        entered += key
             except OSError as err:
                 # Loose connector or bus glitch: report it and keep running.
                 print(f"I2C error: {err}", flush=True)
