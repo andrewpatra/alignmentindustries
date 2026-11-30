@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Run wave_match and keypad; reset both after 15 minutes without a switch press.
+"""Run keypad at boot; start wave_match only when the microswitch is first pressed.
+After 15 minutes without a switch press, wave_match is stopped and the display is
+blanked again until the next press.
 
 The display is blanked with DPMS (wlopm) instead of removing the output with
 wlr-randr, so pygame/SDL (running via XWayland) never loses its output and
@@ -19,7 +21,6 @@ from gpiozero import DigitalInputDevice
 DISPLAY_OUTPUT = "DSI-1"
 GPIO_PIN = 24
 INACTIVITY_TIMEOUT = 15 * 60
-STARTUP_DELAY = 2
 WAVE_MATCH_PATH = "/home/hericus/Desktop/alignmentindustries/Puzzle Box/wave_match.py"
 KEYPAD_PATH = "/home/hericus/Desktop/alignmentindustries/Puzzle Box/keypad.py"
 
@@ -35,17 +36,10 @@ def set_display(enabled):
         return False
 
 
-def start_apps():
-    processes = []
-    try:
-        for name, path in (("wave_match.py", WAVE_MATCH_PATH), ("keypad.py", KEYPAD_PATH)):
-            process = subprocess.Popen([sys.executable, path], start_new_session=True)
-            processes.append((name, process))
-            print(f"Started {name} (PID {process.pid})", flush=True)
-        return processes
-    except Exception:
-        stop_apps(processes)
-        raise
+def start_app(name, path):
+    process = subprocess.Popen([sys.executable, path], start_new_session=True)
+    print(f"Started {name} (PID {process.pid})", flush=True)
+    return (name, process)
 
 
 def stop_apps(processes):
@@ -87,14 +81,16 @@ def force_kill_wave_match():
 def main():
     processes = []
     display_enabled = True
+    wave_running = False
     with DigitalInputDevice(GPIO_PIN, pull_up=True, bounce_time=0.1) as trigger:
         previous_state = trigger.is_active
         last_press = None
         try:
-            processes = start_apps()
-            time.sleep(STARTUP_DELAY)
+            # Only the keypad runs at startup; wave_match waits for the microswitch.
+            processes = [start_app("keypad.py", KEYPAD_PATH)]
             if set_display(False):
                 display_enabled = False
+            print("Waiting for microswitch press to start wave_match.py", flush=True)
             while True:
                 current_state = trigger.is_active
                 now = time.monotonic()
@@ -103,17 +99,22 @@ def main():
                     last_press = now
                     if not display_enabled and set_display(True):
                         display_enabled = True
-                    print("Microswitch pressed: inactivity timer reset", flush=True)
+                    if not wave_running:
+                        processes.append(start_app("wave_match.py", WAVE_MATCH_PATH))
+                        wave_running = True
+                        print("Microswitch pressed: wave_match.py started", flush=True)
+                    else:
+                        print("Microswitch pressed: inactivity timer reset", flush=True)
                 previous_state = current_state
 
-                if last_press is not None and now - last_press >= INACTIVITY_TIMEOUT:
-                    print("15 minutes without a press: resetting both applications", flush=True)
+                if wave_running and last_press is not None and now - last_press >= INACTIVITY_TIMEOUT:
+                    print("15 minutes without a press: resetting", flush=True)
                     if set_display(False):
                         display_enabled = False
                     force_kill_wave_match()
                     stop_apps(processes)
-                    processes = []
-                    processes = start_apps()
+                    processes = [start_app("keypad.py", KEYPAD_PATH)]
+                    wave_running = False
                     last_press = None
                     # Ignore a switch held down during the reset until released.
                     previous_state = trigger.is_active
