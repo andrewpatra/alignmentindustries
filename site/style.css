@@ -19,6 +19,7 @@ body {
 .container {
     background-color: var(--beige);
     width: 900px;
+    height: fit-content;
 }
 
 .navbar ul{
