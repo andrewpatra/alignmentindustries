@@ -10,6 +10,7 @@ crashes with BadRROutput.
 Setup: sudo apt install wlopm
 """
 
+import glob
 import os
 import re
 import signal
@@ -25,15 +26,66 @@ WAVE_MATCH_PATH = "/home/hericus/Desktop/alignmentindustries/Puzzle Box/wave_mat
 KEYPAD_PATH = "/home/hericus/Desktop/alignmentindustries/Puzzle Box/keypad.py"
 
 
+def _wayland_env():
+    """Ensure Wayland/XDG runtime variables are present even under boot services."""
+    env = os.environ.copy()
+    uid = os.geteuid()
+    env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    if "WAYLAND_DISPLAY" not in env:
+        runtime_dir = env["XDG_RUNTIME_DIR"]
+        if os.path.isdir(runtime_dir):
+            sockets = sorted(
+                name for name in os.listdir(runtime_dir)
+                if name.startswith("wayland-") and not name.endswith(".lock")
+            )
+            if sockets:
+                env["WAYLAND_DISPLAY"] = sockets[0]
+            else:
+                env["WAYLAND_DISPLAY"] = "wayland-0"
+    return env
+
+
+def _try_backlight(enabled):
+    """Fallback backlight control via sysfs if wlopm is unavailable or fails."""
+    bl_paths = sorted(glob.glob("/sys/class/backlight/*/bl_power"))
+    if not bl_paths:
+        return False
+    # In Linux backlight sysfs: 0 = unblank/on, 4 = power off
+    val = "0\n" if enabled else "4\n"
+    changed = False
+    for path in bl_paths:
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(val)
+            changed = True
+        except OSError:
+            continue
+    return changed
+
+
 def set_display(enabled):
+    """Attempt to power the display on/off; only report 'off' if a method succeeds."""
+    env = _wayland_env()
     command = ["wlopm", "--on" if enabled else "--off", DISPLAY_OUTPUT]
     try:
-        subprocess.run(command, check=True, timeout=10)
+        subprocess.run(command, env=env, check=True, timeout=10)
         print(f"Display {'on' if enabled else 'off'}", flush=True)
         return True
     except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired) as exc:
-        print(f"Display command failed: {exc}", file=sys.stderr, flush=True)
-        return False
+        print(f"wlopm failed ({exc}); trying backlight fallback", file=sys.stderr, flush=True)
+
+    if _try_backlight(enabled):
+        print(f"Display {'on' if enabled else 'off'} (via backlight)", flush=True)
+        return True
+
+    state_label = "on" if enabled else "off"
+    print(
+        f"Warning: could not confirm display {state_label} on {DISPLAY_OUTPUT}; "
+        f"check WAYLAND_DISPLAY/XDG_RUNTIME_DIR or backlight permissions.",
+        file=sys.stderr,
+        flush=True,
+    )
+    return False
 
 
 def start_app(name, path):
