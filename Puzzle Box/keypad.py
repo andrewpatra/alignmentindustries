@@ -3,7 +3,8 @@
 
 Enter a code followed by #. Press * to clear the entered digits.
 Each valid code produces a one-second HIGH pulse on its output.
-Entering 8888 followed by * (or #) triggers a puzzle box reset via launch.py.
+Entering 8888* at any time (regardless of prior digits) triggers a puzzle box
+reset via launch.py.
 
 Wiring: keypad on I2C bus 1 (GPIO2 = SDA, GPIO3 = SCL), default address 0x4B.
 MOSFET inputs on BCM GPIO 13 and 26.
@@ -13,6 +14,7 @@ import os
 import signal
 import time
 from gpiozero import OutputDevice
+from gpiozero.exc import GPIOZeroError
 
 try:
     from smbus2 import SMBus
@@ -22,10 +24,10 @@ except ImportError:  # fall back to python3-smbus from apt
 # I2C settings for the SparkFun Qwiic Keypad.
 I2C_BUS = 1  # /dev/i2c-1, the Pi's built-in I2C on GPIO2/GPIO3
 KEYPAD_ADDRESS = 0x4B
-REG_ID = 0x00            # reads back 0x31 on this keypad
+REG_ID = 0x00            # Qwiic Keypad returns its configured I2C address (0x4B)
 REG_BUTTON = 0x03        # oldest unread key press (ASCII), 0 if none
 REG_UPDATE_FIFO = 0x06   # write 1 to advance to the next queued key
-EXPECTED_ID = 0x31
+EXPECTED_ID = 0x4B
 
 # BCM GPIO numbering (not physical header pin numbers).
 MOSFET_1_PIN = 13
@@ -33,7 +35,7 @@ MOSFET_2_PIN = 26
 
 CODE_1 = "344297267760"  # Replace with your first code.
 CODE_2 = "2001"  # Replace with your second code.
-RESET_CODE = "8888"
+RESET_SEQUENCE = "8888*"
 RESET_FLAG_PATH = "/tmp/puzzle_box_reset.flag"
 PULSE_SECONDS = 1.0
 POLL_INTERVAL = 0.02
@@ -42,7 +44,7 @@ MAX_CODE_LENGTH = 12
 
 def trigger_reset():
     """Notify launch.py to reset the puzzle box state."""
-    print("Reset code 8888* entered: triggering puzzle reset", flush=True)
+    print("Reset sequence 8888* entered: triggering puzzle reset", flush=True)
     try:
         with open(RESET_FLAG_PATH, "w", encoding="utf-8") as fh:
             fh.write("8888*\n")
@@ -65,6 +67,19 @@ def read_key(bus):
     return chr(value) if value else None
 
 
+def init_output(pin):
+    """Create an OutputDevice, retrying briefly if lgpio reports the pin busy."""
+    for attempt in range(5):
+        try:
+            return OutputDevice(pin, active_high=True, initial_value=False)
+        except Exception as err:
+            if attempt == 4:
+                print(f"Warning: could not claim GPIO {pin}: {err}", flush=True)
+                return None
+            time.sleep(0.2)
+    return None
+
+
 def main():
     if CODE_1 == CODE_2:
         raise ValueError("CODE_1 and CODE_2 must be different")
@@ -80,12 +95,20 @@ def main():
         raise SystemExit(f"Can't reach keypad at 0x{KEYPAD_ADDRESS:02X}: {err}\n"
                          "Check wiring and that I2C is enabled (i2cdetect -y 1).")
 
-    mosfet_1 = OutputDevice(MOSFET_1_PIN, active_high=True, initial_value=False)
-    mosfet_2 = OutputDevice(MOSFET_2_PIN, active_high=True, initial_value=False)
+    mosfet_1 = init_output(MOSFET_1_PIN)
+    mosfet_2 = init_output(MOSFET_2_PIN)
 
-    outputs = {CODE_1: mosfet_1, CODE_2: mosfet_2}
-    pulse_end = {mosfet_1: None, mosfet_2: None}
+    outputs = {}
+    pulse_end = {}
+    if mosfet_1 is not None:
+        outputs[CODE_1] = mosfet_1
+        pulse_end[mosfet_1] = None
+    if mosfet_2 is not None:
+        outputs[CODE_2] = mosfet_2
+        pulse_end[mosfet_2] = None
+
     entered = ""
+    recent_keys = ""
 
     # Discard any presses queued before the script started.
     try:
@@ -98,9 +121,12 @@ def main():
     try:
         while True:
             now = time.monotonic()
-            for output, deadline in pulse_end.items():
+            for output, deadline in list(pulse_end.items()):
                 if deadline is not None and now >= deadline:
-                    output.off()
+                    try:
+                        output.off()
+                    except GPIOZeroError:
+                        pass
                     pulse_end[output] = None
 
             try:
@@ -109,26 +135,29 @@ def main():
                     key = read_key(bus)
                     if key is None:
                         break
+
+                    recent_keys = (recent_keys + key)[-len(RESET_SEQUENCE):]
+                    if recent_keys == RESET_SEQUENCE:
+                        entered = ""
+                        recent_keys = ""
+                        trigger_reset()
+                        continue
+
                     if key == "*":
-                        if entered == RESET_CODE:
-                            entered = ""
-                            trigger_reset()
-                        else:
-                            entered = ""
-                            print("Input cleared", flush=True)
+                        entered = ""
+                        print("Input cleared", flush=True)
                     elif key == "#":
-                        if entered == RESET_CODE:
-                            entered = ""
-                            trigger_reset()
-                        else:
-                            output = outputs.get(entered)
-                            if output is not None:
+                        output = outputs.get(entered)
+                        if output is not None:
+                            try:
                                 output.on()
                                 pulse_end[output] = time.monotonic() + PULSE_SECONDS
                                 print("Valid code: MOSFET output HIGH for 1 second", flush=True)
-                            else:
-                                print("Invalid code", flush=True)
-                            entered = ""
+                            except GPIOZeroError as err:
+                                print(f"Warning: MOSFET toggle failed: {err}", flush=True)
+                        else:
+                            print("Invalid code", flush=True)
+                        entered = ""
                     elif len(entered) < MAX_CODE_LENGTH:
                         entered += key
             except OSError as err:
@@ -140,10 +169,16 @@ def main():
     except KeyboardInterrupt:
         print("Stopping keypad controller", flush=True)
     finally:
-        mosfet_1.off()
-        mosfet_2.off()
-        mosfet_1.close()
-        mosfet_2.close()
+        for dev in (mosfet_1, mosfet_2):
+            if dev is not None:
+                try:
+                    dev.off()
+                except Exception:
+                    pass
+                try:
+                    dev.close()
+                except Exception:
+                    pass
         bus.close()
 
 
