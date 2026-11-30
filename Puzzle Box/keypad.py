@@ -3,11 +3,14 @@
 
 Enter a code followed by #. Press * to clear the entered digits.
 Each valid code produces a one-second HIGH pulse on its output.
+Entering 8888 followed by * (or #) triggers a puzzle box reset via launch.py.
 
 Wiring: keypad on I2C bus 1 (GPIO2 = SDA, GPIO3 = SCL), default address 0x4B.
 MOSFET inputs on BCM GPIO 13 and 26.
 """
 
+import os
+import signal
 import time
 from gpiozero import OutputDevice
 
@@ -30,9 +33,28 @@ MOSFET_2_PIN = 26
 
 CODE_1 = "344297267760"  # Replace with your first code.
 CODE_2 = "2001"  # Replace with your second code.
+RESET_CODE = "8888"
+RESET_FLAG_PATH = "/tmp/puzzle_box_reset.flag"
 PULSE_SECONDS = 1.0
 POLL_INTERVAL = 0.02
 MAX_CODE_LENGTH = 12
+
+
+def trigger_reset():
+    """Notify launch.py to reset the puzzle box state."""
+    print("Reset code 8888* entered: triggering puzzle reset", flush=True)
+    try:
+        with open(RESET_FLAG_PATH, "w", encoding="utf-8") as fh:
+            fh.write("8888*\n")
+    except OSError as err:
+        print(f"Warning: failed to write reset flag: {err}", flush=True)
+
+    pid_str = os.environ.get("PUZZLE_LAUNCHER_PID")
+    if pid_str and pid_str.isdigit():
+        try:
+            os.kill(int(pid_str), signal.SIGUSR1)
+        except ProcessLookupError:
+            pass
 
 
 def read_key(bus):
@@ -88,17 +110,25 @@ def main():
                     if key is None:
                         break
                     if key == "*":
-                        entered = ""
-                        print("Input cleared", flush=True)
-                    elif key == "#":
-                        output = outputs.get(entered)
-                        if output is not None:
-                            output.on()
-                            pulse_end[output] = time.monotonic() + PULSE_SECONDS
-                            print("Valid code: MOSFET output HIGH for 1 second", flush=True)
+                        if entered == RESET_CODE:
+                            entered = ""
+                            trigger_reset()
                         else:
-                            print("Invalid code", flush=True)
-                        entered = ""
+                            entered = ""
+                            print("Input cleared", flush=True)
+                    elif key == "#":
+                        if entered == RESET_CODE:
+                            entered = ""
+                            trigger_reset()
+                        else:
+                            output = outputs.get(entered)
+                            if output is not None:
+                                output.on()
+                                pulse_end[output] = time.monotonic() + PULSE_SECONDS
+                                print("Valid code: MOSFET output HIGH for 1 second", flush=True)
+                            else:
+                                print("Invalid code", flush=True)
+                            entered = ""
                     elif len(entered) < MAX_CODE_LENGTH:
                         entered += key
             except OSError as err:
@@ -119,4 +149,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
