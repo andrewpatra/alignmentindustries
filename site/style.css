@@ -86,6 +86,15 @@ body {
     font-size: 18px;
 }
 
+.article-title {
+    margin: 10px;
+}
+
+.article-title a {
+    display: inline;
+    text-indent: 0;
+}
+
 .title-text{
     background-color: var(--dark-blue);
     color: white;
