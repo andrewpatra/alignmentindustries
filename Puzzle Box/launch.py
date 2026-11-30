@@ -3,9 +3,8 @@
 After 15 minutes without a switch press, wave_match is stopped and the display is
 blanked again until the next press.
 
-When the microswitch is pressed, wave_match is launched first while keeping the
-display blanked during startup (or for a brief startup grace period), then the
-display is turned on once the game is up.
+Also supports an external reset trigger (e.g., when keypad.py sees "8888*") via
+a reset flag file (RESET_FLAG_PATH) or SIGUSR1 sent to this launcher process.
 """
 
 import glob
@@ -23,6 +22,14 @@ INACTIVITY_TIMEOUT = 15 * 60
 STARTUP_BLANK_SECONDS = 2.0  # keep display dark briefly while wave_match starts
 WAVE_MATCH_PATH = "/home/hericus/Desktop/alignmentindustries/Puzzle Box/wave_match.py"
 KEYPAD_PATH = "/home/hericus/Desktop/alignmentindustries/Puzzle Box/keypad.py"
+RESET_FLAG_PATH = "/tmp/puzzle_box_reset.flag"
+
+_external_reset_requested = False
+
+
+def _handle_sigusr1(_signum, _frame):
+    global _external_reset_requested
+    _external_reset_requested = True
 
 
 def _build_env():
@@ -90,8 +97,11 @@ def set_display(enabled):
     return False
 
 
-def start_app(name, path):
-    process = subprocess.Popen([sys.executable, path], start_new_session=True)
+def start_app(name, path, extra_env=None):
+    env = os.environ.copy()
+    if extra_env:
+        env.update(extra_env)
+    process = subprocess.Popen([sys.executable, path], env=env, start_new_session=True)
     print(f"Started {name} (PID {process.pid})", flush=True)
     return (name, process)
 
@@ -132,23 +142,66 @@ def force_kill_wave_match():
         print("Targeted force-kill for wave_match.py completed", flush=True)
 
 
+def consume_external_reset():
+    """Return True if a reset was requested via flag file or SIGUSR1."""
+    global _external_reset_requested
+    triggered = False
+    if _external_reset_requested:
+        _external_reset_requested = False
+        triggered = True
+    try:
+        if os.path.exists(RESET_FLAG_PATH):
+            os.remove(RESET_FLAG_PATH)
+            triggered = True
+    except OSError as exc:
+        print(f"Warning: could not remove reset flag {RESET_FLAG_PATH}: {exc}", file=sys.stderr, flush=True)
+    return triggered
+
+
+def perform_reset(trigger, processes):
+    """Stop wave_match, restart keypad, and blank the display back to idle state."""
+    unblank_at = None
+    display_enabled = False
+    if set_display(False):
+        display_enabled = False
+    force_kill_wave_match()
+    stop_apps(processes)
+    new_processes = [start_app("keypad.py", KEYPAD_PATH, extra_env={"PUZZLE_LAUNCHER_PID": str(os.getpid())})]
+    previous_state = trigger.is_active
+    return new_processes, False, None, unblank_at, display_enabled, previous_state
+
+
 def main():
+    signal.signal(signal.SIGUSR1, _handle_sigusr1)
+    consume_external_reset()  # clear any stale reset flag left from a prior run
+
     processes = []
     display_enabled = True
     wave_running = False
     unblank_at = None
+    launcher_env = {"PUZZLE_LAUNCHER_PID": str(os.getpid())}
+
     with DigitalInputDevice(GPIO_PIN, pull_up=True, bounce_time=0.1) as trigger:
         previous_state = trigger.is_active
         last_press = None
         try:
             # Only the keypad runs at startup; wave_match waits for the microswitch.
-            processes = [start_app("keypad.py", KEYPAD_PATH)]
+            processes = [start_app("keypad.py", KEYPAD_PATH, extra_env=launcher_env)]
             if set_display(False):
                 display_enabled = False
             print("Waiting for microswitch press to start wave_match.py", flush=True)
             while True:
                 current_state = trigger.is_active
                 now = time.monotonic()
+
+                if consume_external_reset():
+                    print("External reset triggered (e.g., 8888* on keypad): resetting", flush=True)
+                    processes, wave_running, last_press, unblank_at, display_enabled, previous_state = perform_reset(
+                        trigger, processes
+                    )
+                    print("Reset complete; waiting for next microswitch press", flush=True)
+                    time.sleep(0.05)
+                    continue
 
                 if current_state and not previous_state:
                     last_press = now
@@ -173,16 +226,9 @@ def main():
 
                 if wave_running and last_press is not None and now - last_press >= INACTIVITY_TIMEOUT:
                     print("15 minutes without a press: resetting", flush=True)
-                    unblank_at = None
-                    if set_display(False):
-                        display_enabled = False
-                    force_kill_wave_match()
-                    stop_apps(processes)
-                    processes = [start_app("keypad.py", KEYPAD_PATH)]
-                    wave_running = False
-                    last_press = None
-                    # Ignore a switch held down during the reset until released.
-                    previous_state = trigger.is_active
+                    processes, wave_running, last_press, unblank_at, display_enabled, previous_state = perform_reset(
+                        trigger, processes
+                    )
                     print("Reset complete; waiting for next microswitch press", flush=True)
 
                 for name, process in processes:
