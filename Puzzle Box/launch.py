@@ -101,6 +101,7 @@ def force_kill_wave_match():
 
 
 def main():
+    global reset_requested
     ensure_display_env()
     processes = []
     display_enabled = True
@@ -145,8 +146,12 @@ def main():
                         display_enabled = True
                     display_wait_since = None
 
-                if wave_running and last_press is not None and now - last_press >= INACTIVITY_TIMEOUT:
-                    print("15 minutes without a press: resetting", flush=True)
+                manual_reset = reset_requested
+                reset_requested = False
+                timed_out = wave_running and last_press is not None and now - last_press >= INACTIVITY_TIMEOUT
+                if wave_running and (timed_out or manual_reset):
+                    print("Reset code entered: resetting" if manual_reset
+                          else "15 minutes without a press: resetting", flush=True)
                     if set_display(False):
                         display_enabled = False
                     force_kill_wave_match()
@@ -170,12 +175,21 @@ def main():
                 set_display(True)
 
 
+reset_requested = False
+
+
+def _request_reset(signum, frame):
+    global reset_requested
+    reset_requested = True  # sent by keypad.py on the reset code; handled in main()
+
+
 def _terminate(signum, frame):
     raise KeyboardInterrupt  # lets main()'s finally block stop the apps and restore the display
 
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, _terminate)  # sent by keypad.py on the exit code
+    signal.signal(signal.SIGUSR1, _request_reset)  # sent by keypad.py on the reset code
     try:
         main()
     except KeyboardInterrupt:
