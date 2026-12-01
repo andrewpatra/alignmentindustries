@@ -61,7 +61,7 @@ FREQ_PINS = (27, 21)
 # Swap the numbers if a position selects the wrong wave. None = position unused.
 # These avoid the encoder pins (17/18/27/21), the launcher microswitch (24),
 # the MOSFET outputs (13/26) and I2C (2/3) used by the other scripts.
-SHAPE_SWITCH_PINS = {"sine": 5, "square": 16, "saw": 6}
+SHAPE_SWITCH_PINS = {"sine": 5, "square": 6, "saw": 16}
 ENCODER_BOUNCE = 0.002    # seconds; filters contact bounce on the encoders (raise to 0.005 if still noisy)
 RESTART_BUTTON_PIN = None  # optional button (to GND) that restarts from the final screen
 
@@ -82,7 +82,7 @@ FREQ_TOLERANCE = 0
 # When True, a solved wave locks exactly onto the target. False leaves your wave where
 # the knobs put it (the final diagnostics always list the true target values either way).
 SNAP_ON_MATCH = False
-INTRO_SECONDS = 4.0      # how long the SIGNAL LOST text stays up before the game begins
+INTRO_SECONDS = 8.0      # how long the SIGNAL LOST text stays up before the game begins
 DIV_X, DIV_Y = 10, 8     # graticule divisions
 
 # (shape, amplitude in 0.1 steps, frequency in 0.1 steps)  -> 35 = 3.5
