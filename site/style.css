@@ -26,6 +26,12 @@ body {
     height: fit-content;
 }
 
+.container2 {
+    background-color: var(--beige);
+    width: 900px;
+    height: auto;
+}
+
 .navbar ul{
     list-style-type: none;
     background-color: white;
