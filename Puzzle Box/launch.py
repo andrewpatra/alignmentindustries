@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run keypad at boot; start wave_match only when the microswitch is first pressed.
+"""Run keypad and a hidden, preloaded wave_match at boot; the first microswitch press shows it.
 After 15 minutes without a switch press, wave_match is stopped and the display is
 blanked again until the next press.
 
@@ -24,7 +24,7 @@ INACTIVITY_TIMEOUT = 15 * 60
 WAVE_MATCH_PATH = "/home/hericus/Desktop/alignmentindustries/Puzzle Box/wave_match.py"
 KEYPAD_PATH = "/home/hericus/Desktop/alignmentindustries/Puzzle Box/keypad.py"
 READY_FILE = "/tmp/wave_match_ready"  # wave_match creates this after its first frame
-READY_TIMEOUT = 10  # seconds to wait for it before turning the display on anyway
+READY_TIMEOUT = 10  # if wave_match is still loading this long after a press, show the display anyway
 
 
 def ensure_display_env():
@@ -57,8 +57,10 @@ def set_display(enabled):
         return False
 
 
-def start_app(name, path):
+def start_app(name, path, standby=False):
     env = dict(os.environ, WAVE_MATCH_READY_FILE=READY_FILE, LAUNCHER_PID=str(os.getpid()))
+    if standby:
+        env["WAVE_MATCH_STANDBY"] = "1"
     process = subprocess.Popen([sys.executable, path], start_new_session=True, env=env)
     print(f"Started {name} (PID {process.pid})", flush=True)
     return (name, process)
@@ -100,65 +102,79 @@ def force_kill_wave_match():
         print("Targeted force-kill for wave_match.py completed", flush=True)
 
 
+def start_all():
+    """Start keypad and wave_match. wave_match loads in standby (black screen)."""
+    try:
+        os.remove(READY_FILE)
+    except FileNotFoundError:
+        pass
+    keypad = start_app("keypad.py", KEYPAD_PATH)
+    wave = start_app("wave_match.py", WAVE_MATCH_PATH, standby=True)
+    return [keypad, wave]
+
+
 def main():
     global reset_requested
     ensure_display_env()
     processes = []
     display_enabled = True
-    wave_running = False
-    display_wait_since = None  # set while waiting for wave_match's first frame
+    active = False          # True once the microswitch has been pressed and the game is shown
+    pending_start = None    # time of a press that is waiting for wave_match to finish loading
     with DigitalInputDevice(GPIO_PIN, pull_up=True, bounce_time=0.1) as trigger:
         previous_state = trigger.is_active
         last_press = None
+
+        def activate():
+            nonlocal display_enabled, active, pending_start
+            if set_display(True):
+                display_enabled = True
+            try:
+                os.kill(processes[1][1].pid, signal.SIGUSR2)  # tell wave_match to begin
+            except ProcessLookupError:
+                pass
+            active = True
+            pending_start = None
+            print("wave_match.py started", flush=True)
+
         try:
-            # Only the keypad runs at startup; wave_match waits for the microswitch.
-            processes = [start_app("keypad.py", KEYPAD_PATH)]
+            # wave_match is preloaded now, hidden, so the microswitch can show it instantly.
+            processes = start_all()
             if set_display(False):
                 display_enabled = False
-            print("Waiting for microswitch press to start wave_match.py", flush=True)
+            print("Waiting for microswitch press", flush=True)
             while True:
                 current_state = trigger.is_active
                 now = time.monotonic()
 
                 if current_state and not previous_state:
                     last_press = now
-                    if not wave_running:
-                        # Start the game with the display still off; it is switched on
-                        # below once the first frame has been drawn (no desktop flash).
-                        try:
-                            os.remove(READY_FILE)
-                        except FileNotFoundError:
-                            pass
-                        processes.append(start_app("wave_match.py", WAVE_MATCH_PATH))
-                        wave_running = True
-                        if not display_enabled:
-                            display_wait_since = now
-                        print("Microswitch pressed: wave_match.py started", flush=True)
+                    if not active:
+                        if os.path.exists(READY_FILE):
+                            activate()
+                        elif pending_start is None:
+                            pending_start = now  # still loading; starts as soon as it is ready
+                            print("Microswitch pressed: waiting for wave_match.py to load", flush=True)
                     else:
-                        if not display_enabled and display_wait_since is None and set_display(True):
-                            display_enabled = True
                         print("Microswitch pressed: inactivity timer reset", flush=True)
                 previous_state = current_state
 
-                if display_wait_since is not None and (
-                        os.path.exists(READY_FILE) or now - display_wait_since >= READY_TIMEOUT):
-                    if set_display(True):
-                        display_enabled = True
-                    display_wait_since = None
+                if pending_start is not None and (
+                        os.path.exists(READY_FILE) or now - pending_start >= READY_TIMEOUT):
+                    activate()
 
                 manual_reset = reset_requested
                 reset_requested = False
-                timed_out = wave_running and last_press is not None and now - last_press >= INACTIVITY_TIMEOUT
-                if wave_running and (timed_out or manual_reset):
+                timed_out = active and last_press is not None and now - last_press >= INACTIVITY_TIMEOUT
+                if active and (timed_out or manual_reset):
                     print("Reset code entered: resetting" if manual_reset
                           else "15 minutes without a press: resetting", flush=True)
                     if set_display(False):
                         display_enabled = False
                     force_kill_wave_match()
                     stop_apps(processes)
-                    processes = [start_app("keypad.py", KEYPAD_PATH)]
-                    wave_running = False
-                    display_wait_since = None
+                    processes = start_all()  # reload wave_match in standby, ready for the next press
+                    active = False
+                    pending_start = None
                     last_press = None
                     # Ignore a switch held down during the reset until released.
                     previous_state = trigger.is_active
