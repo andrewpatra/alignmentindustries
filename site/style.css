@@ -16,6 +16,10 @@ body {
     background-image: url("../images/black.png");
 }
 
+.body-3 {
+    background-image: url("../images/pixel_clouds2.png");
+}
+
 .container {
     background-color: var(--beige);
     width: 900px;
