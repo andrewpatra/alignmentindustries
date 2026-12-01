@@ -27,6 +27,25 @@ READY_FILE = "/tmp/wave_match_ready"  # wave_match creates this after its first 
 READY_TIMEOUT = 10  # seconds to wait for it before turning the display on anyway
 
 
+def ensure_display_env():
+    """Find the desktop session when launched from SSH or a bare terminal.
+
+    wlopm and pygame need XDG_RUNTIME_DIR / WAYLAND_DISPLAY (and DISPLAY for XWayland).
+    Children inherit os.environ, so setting them here covers everything we start.
+    """
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    os.environ["XDG_RUNTIME_DIR"] = runtime_dir
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        try:
+            sockets = sorted(n for n in os.listdir(runtime_dir)
+                             if n.startswith("wayland-") and not n.endswith(".lock"))
+        except OSError:
+            sockets = []
+        os.environ["WAYLAND_DISPLAY"] = sockets[0] if sockets else "wayland-0"
+        print(f"WAYLAND_DISPLAY was not set; using {os.environ['WAYLAND_DISPLAY']}", flush=True)
+    os.environ.setdefault("DISPLAY", ":0")
+
+
 def set_display(enabled):
     command = ["wlopm", "--on" if enabled else "--off", DISPLAY_OUTPUT]
     try:
@@ -82,6 +101,7 @@ def force_kill_wave_match():
 
 
 def main():
+    ensure_display_env()
     processes = []
     display_enabled = True
     wave_running = False
