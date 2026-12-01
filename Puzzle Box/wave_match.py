@@ -27,9 +27,23 @@ terminal look. Without it a system monospace font is used.
 import math
 import os
 import random
+import signal
 import sys
 import time
 from collections import deque
+
+# Standby mode (used by launch.py): load everything and show a black screen, then wait
+# for SIGUSR2 to start the intro. The handler is installed before the slow imports so an
+# early signal can never kill the process (SIGUSR2's default action is to terminate).
+START_REQUESTED = False
+
+
+def _on_start_signal(signum, frame):
+    global START_REQUESTED
+    START_REQUESTED = True
+
+
+signal.signal(signal.SIGUSR2, _on_start_signal)
 
 import pygame
 
@@ -68,7 +82,7 @@ FREQ_TOLERANCE = 0
 # When True, a solved wave locks exactly onto the target. False leaves your wave where
 # the knobs put it (the final diagnostics always list the true target values either way).
 SNAP_ON_MATCH = False
-INTRO_SECONDS = 8.0      # how long the SIGNAL LOST text stays up before the game begins
+INTRO_SECONDS = 4.0      # how long the SIGNAL LOST text stays up before the game begins
 DIV_X, DIV_Y = 10, 8     # graticule divisions
 
 # (shape, amplitude in 0.1 steps, frequency in 0.1 steps)  -> 35 = 3.5
@@ -89,7 +103,7 @@ AMBER_CORE = (255, 240, 205)
 GREEN = (61, 255, 158)
 GREEN_CORE = (230, 255, 240)
 
-STATE_START, STATE_PLAY, STATE_WON = range(3)
+STATE_START, STATE_PLAY, STATE_WON, STATE_STANDBY = range(4)
 
 
 def clamp(v, lo, hi):
@@ -235,7 +249,8 @@ class Game:
         self.hw = Hardware()
         self.t0 = time.time()
         self.intro_start = self.t0
-        self.state = STATE_START
+        # Standby (black screen, waiting for SIGUSR2) when launched by launch.py.
+        self.state = STATE_STANDBY if os.environ.get("WAVE_MATCH_STANDBY") else STATE_START
         self.shape = "sine"
         self.last_switch_shape = None
         self.amp_steps = 50
@@ -400,6 +415,11 @@ class Game:
 
     # ---------------- logic ----------------
     def update(self, now):
+        if self.state == STATE_STANDBY:
+            if START_REQUESTED:
+                self.state = STATE_START
+                self.intro_start = now  # the intro text gets its full time on screen
+            return
         hw = self.hw.read()
         if hw:
             self.amp_steps, self.freq_steps = hw
@@ -612,6 +632,10 @@ class Game:
             y = r.top + ft.get_linesize()
 
     def draw(self, t):
+        if self.state == STATE_STANDBY:
+            self.screen.fill((0, 0, 0))
+            pygame.display.flip()
+            return
         # The scope is the whole display: no bezel, header, knobs or panel.
         self.draw_scope(t)
         pygame.display.flip()
@@ -626,7 +650,6 @@ class Game:
             self.draw(now - self.t0)
             if first_frame:
                 first_frame = False
-                self.intro_start = time.time()  # intro timer starts once the screen is really drawn
                 ready = os.environ.get("WAVE_MATCH_READY_FILE")
                 if ready:  # tell the launcher it can turn the display on now
                     try:
