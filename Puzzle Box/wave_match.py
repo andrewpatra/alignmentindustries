@@ -65,9 +65,9 @@ HOLD_SECONDS = 2.0       # how long the green screen stays up before the next wa
 # 0 = exact, 1 = within +/-0.1, 2 = within +/-0.2, ...
 AMP_TOLERANCE = 2
 FREQ_TOLERANCE = 2
-# When solved, show the target numbers and lock your wave exactly onto the target
-# (so the screen and the final diagnostics always show the true values).
-SNAP_ON_MATCH = True
+# When True, a solved wave locks exactly onto the target. False leaves your wave where
+# the knobs put it (the final diagnostics always list the true target values either way).
+SNAP_ON_MATCH = False
 INTRO_SECONDS = 8.0      # how long the SIGNAL LOST text stays up before the game begins
 DIV_X, DIV_Y = 10, 8     # graticule divisions
 
@@ -358,7 +358,8 @@ class Game:
 
     def next_level(self):
         # record the (exactly matched) settings for the final diagnostics
-        self.results.append((self.shape, self.disp_amp / 10, self.disp_freq / 10))
+        _, tgt_amp, tgt_freq = LEVELS[self.level]
+        self.results.append((self.shape, tgt_amp / 10, tgt_freq / 10))
         self.matched = False
         self.range_start = None
         self.hold_start = None
