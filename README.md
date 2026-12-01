@@ -14,6 +14,12 @@ https://www.youtube.com/watch?v=f3uCSh6LIY0
 **Display PDF:**
 https://www.nutrient.io/blog/open-pdf-in-your-web-app/
 
+**Slide Puzzle:**
+https://editor.p5js.org/codingtrain/sketches/o_ljlLilZ
+
+**P5 Sketch Integration:**
+https://www.youtube.com/watch?v=ZneWjyn18e8
+
 **Image Sourcing:**
 
 - website cloud background: Adobe Stock, then pixelized
@@ -21,4 +27,6 @@ https://www.nutrient.io/blog/open-pdf-in-your-web-app/
 - clean energy cover image: Ghetty Images, then pixelized
 - the finger: iStock, then pixelized
 - the founder: iStock, then pixelized
-- All remaining assets are created by hand.  No AI was used unless otherwise stated
+
+
+All remaining assets are created by hand.  No AI was used unless otherwise stated
