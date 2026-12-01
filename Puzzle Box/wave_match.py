@@ -63,8 +63,8 @@ GREEN_DELAY = 0.8        # a match must be held this long before the screen turn
 HOLD_SECONDS = 2.0       # how long the green screen stays up before the next wave loads
 # How close the knobs must be to the target to count as solved, in 0.1 steps.
 # 0 = exact, 1 = within +/-0.1, 2 = within +/-0.2, ...
-AMP_TOLERANCE = 2
-FREQ_TOLERANCE = 2
+AMP_TOLERANCE = 0
+FREQ_TOLERANCE = 0
 # When True, a solved wave locks exactly onto the target. False leaves your wave where
 # the knobs put it (the final diagnostics always list the true target values either way).
 SNAP_ON_MATCH = False
@@ -249,6 +249,7 @@ class Game:
         self.results = []
         self.matched = False      # True once the match has been held for GREEN_DELAY
         self.range_start = None   # when the knobs first entered the solve range
+        self.in_range = False     # shape, amplitude and frequency all match the target
         self.hold_start = None    # when the screen turned green
 
     # ---------------- fonts ----------------
@@ -415,12 +416,14 @@ class Game:
         self.disp_amp, self.disp_freq = self.amp_steps, self.freq_steps
         if self.state != STATE_PLAY:
             self.matched = False
+            self.in_range = False
             self.ease_visual(now)
             return
         tgt_shape, tgt_amp, tgt_freq = LEVELS[self.level]
         in_range = (self.shape == tgt_shape
                     and abs(self.amp_steps - tgt_amp) <= AMP_TOLERANCE
                     and abs(self.freq_steps - tgt_freq) <= FREQ_TOLERANCE)
+        self.in_range = in_range
         if in_range:
             if self.range_start is None:
                 self.range_start = now
@@ -531,7 +534,7 @@ class Game:
             self.draw_beam(self.build_points(tgt[0], tgt[1] / 10, tgt[2] / 10, t, 1.3), AMBER, AMBER_CORE)
         self.draw_beam(self.build_points(self.shape, self.vis_amp / 10, self.vis_freq / 10, t, 0.0),
                        CYAN, CYAN_CORE)
-        if playing:
+        if playing and self.in_range:  # green only when the settings are actually correct
             for run in self.align_runs(t, tgt):
                 if len(run) >= 2:
                     self.draw_beam(run, GREEN, GREEN_CORE)
