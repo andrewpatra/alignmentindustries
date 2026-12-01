@@ -41,7 +41,6 @@ FPS = 30
 # Encoder pins (a, b). If a knob turns the wrong way, swap its two pins.
 AMP_PINS = (17, 18)
 FREQ_PINS = (27, 21)
-ENCODER_BOUNCE_TIME = 0.0015  # 1.5 ms contact-bounce filter (in seconds)
 
 # 3-position rotary selector switch for the wave type (BCM pin numbers).
 # Wire the switch's COMMON pin to GND and each position's pin to the GPIO below.
@@ -49,14 +48,15 @@ ENCODER_BOUNCE_TIME = 0.0015  # 1.5 ms contact-bounce filter (in seconds)
 # These avoid the encoder pins (17/18/27/21), the launcher microswitch (24),
 # the MOSFET outputs (13/26) and I2C (2/3) used by the other scripts.
 SHAPE_SWITCH_PINS = {"sine": 5, "square": 6, "saw": 16}
+ENCODER_BOUNCE = 0.002    # seconds; filters contact bounce on the encoders (raise to 0.005 if still noisy)
 RESTART_BUTTON_PIN = None  # optional button (to GND) that restarts from the final screen
 
 # Look and feel
 SCROLL_SPEED = 0.03      # screen-widths per second (0 = frozen trace)
 NOISE = 0.4              # px of vertical fuzz on the beam
 WOBBLE = 0.005           # slow analog amplitude / baseline drift
+SMOOTHING = 14.0         # how quickly the drawn wave eases to the knob value (per second; higher = snappier)
 FADE = 0.50              # phosphor decay per frame (lower = longer afterglow)
-EASE_SPEED = 18.0        # smoothing rate for displayed amp/freq steps
 ALIGN_THRESHOLD = 0.35   # px (at 10 px per amp unit); smaller = stricter
 GREEN_DELAY = 0.8        # a match must be held this long before the screen turns green
                          # (so sweeping a knob past the answer can't reveal it)
@@ -67,7 +67,7 @@ AMP_TOLERANCE = 2
 FREQ_TOLERANCE = 2
 # When solved, show the target numbers and lock your wave exactly onto the target
 # (so the screen and the final diagnostics always show the true values).
-SNAP_ON_MATCH = False
+SNAP_ON_MATCH = True
 INTRO_SECONDS = 8.0      # how long the SIGNAL LOST text stays up before the game begins
 DIV_X, DIV_Y = 10, 8     # graticule divisions
 
@@ -100,14 +100,6 @@ def lerp_color(a, b, k):
     return tuple(int(a[i] + (b[i] - a[i]) * k) for i in range(3))
 
 
-def ease_step(cur, target, dt, speed=EASE_SPEED):
-    """Smoothly glide `cur` toward `target` over `dt` seconds."""
-    if abs(target - cur) < 0.02:
-        return float(target)
-    alpha = 1.0 - math.exp(-speed * max(0.0, dt))
-    return cur + (target - cur) * alpha
-
-
 # ============================== HARDWARE ==============================
 class Hardware:
     """Rotary encoders (and optional switches) via gpiozero."""
@@ -123,22 +115,12 @@ class Hardware:
             from gpiozero import RotaryEncoder
 
             # Amplitude: GPIO 17 & 18
-            self.amp_enc = RotaryEncoder(
-                a=AMP_PINS[0],
-                b=AMP_PINS[1],
-                wrap=False,
-                max_steps=200,
-                bounce_time=ENCODER_BOUNCE_TIME,
-            )
+            self.amp_enc = RotaryEncoder(a=AMP_PINS[0], b=AMP_PINS[1], wrap=False, max_steps=200,
+                                         bounce_time=ENCODER_BOUNCE)
             self.amp_enc.steps = 50  # Starts at 5.0
             # Frequency: GPIO 27 & 21
-            self.freq_enc = RotaryEncoder(
-                a=FREQ_PINS[0],
-                b=FREQ_PINS[1],
-                wrap=False,
-                max_steps=200,
-                bounce_time=ENCODER_BOUNCE_TIME,
-            )
+            self.freq_enc = RotaryEncoder(a=FREQ_PINS[0], b=FREQ_PINS[1], wrap=False, max_steps=200,
+                                          bounce_time=ENCODER_BOUNCE)
             self.freq_enc.steps = 50  # Starts at 5.0
             self.hw_available = True
         except Exception as e:
@@ -252,15 +234,17 @@ class Game:
         # ---- state ----
         self.hw = Hardware()
         self.t0 = time.time()
-        self.last_update = self.t0
         self.intro_start = self.t0
         self.state = STATE_START
         self.shape = "sine"
         self.last_switch_shape = None
         self.amp_steps = 50
         self.freq_steps = 50
-        self.disp_amp = 50.0   # smoothed display value (steps units)
-        self.disp_freq = 50.0
+        self.disp_amp = 50   # what the screen shows (= knobs, or the target when snapped)
+        self.disp_freq = 50
+        self.vis_amp = 50.0  # eased copies of disp_amp/disp_freq, used only to draw the waves
+        self.vis_freq = 50.0
+        self.last_update = None
         self.level = 0
         self.results = []
         self.matched = False      # True once the match has been held for GREEN_DELAY
@@ -373,11 +357,8 @@ class Game:
         self.hold_start = None
 
     def next_level(self):
-        # record the exact matched/target settings for the final diagnostics
-        tgt_shape, tgt_amp, tgt_freq = LEVELS[self.level]
-        rec_amp = tgt_amp if SNAP_ON_MATCH else self.amp_steps
-        rec_freq = tgt_freq if SNAP_ON_MATCH else self.freq_steps
-        self.results.append((self.shape, rec_amp / 10, rec_freq / 10))
+        # record the (exactly matched) settings for the final diagnostics
+        self.results.append((self.shape, self.disp_amp / 10, self.disp_freq / 10))
         self.matched = False
         self.range_start = None
         self.hold_start = None
@@ -417,9 +398,6 @@ class Game:
 
     # ---------------- logic ----------------
     def update(self, now):
-        dt = max(0.0, now - self.last_update)
-        self.last_update = now
-
         hw = self.hw.read()
         if hw:
             self.amp_steps, self.freq_steps = hw
@@ -433,14 +411,11 @@ class Game:
 
         if self.state == STATE_START and now - self.intro_start >= INTRO_SECONDS:
             self.start()  # intro text has been up long enough
-
-        target_amp, target_freq = float(self.amp_steps), float(self.freq_steps)
+        self.disp_amp, self.disp_freq = self.amp_steps, self.freq_steps
         if self.state != STATE_PLAY:
             self.matched = False
-            self.disp_amp = ease_step(self.disp_amp, target_amp, dt)
-            self.disp_freq = ease_step(self.disp_freq, target_freq, dt)
+            self.ease_visual(now)
             return
-
         tgt_shape, tgt_amp, tgt_freq = LEVELS[self.level]
         in_range = (self.shape == tgt_shape
                     and abs(self.amp_steps - tgt_amp) <= AMP_TOLERANCE
@@ -456,16 +431,26 @@ class Game:
 
         if self.matched:
             if SNAP_ON_MATCH:
-                target_amp, target_freq = float(tgt_amp), float(tgt_freq)
+                self.disp_amp, self.disp_freq = tgt_amp, tgt_freq
             if self.hold_start is None:
                 self.hold_start = now
             if now - self.hold_start >= HOLD_SECONDS:
                 self.next_level()  # green screen stayed up long enough: move on
         else:
             self.hold_start = None
+        self.ease_visual(now)
 
-        self.disp_amp = ease_step(self.disp_amp, target_amp, dt)
-        self.disp_freq = ease_step(self.disp_freq, target_freq, dt)
+    def ease_visual(self, now):
+        """Glide the drawn wave toward the current value instead of jumping 0.1 at a time."""
+        dt = 0.0 if self.last_update is None else now - self.last_update
+        self.last_update = now
+        k = 1.0 - math.exp(-SMOOTHING * dt)
+        self.vis_amp += (self.disp_amp - self.vis_amp) * k
+        self.vis_freq += (self.disp_freq - self.vis_freq) * k
+        if abs(self.disp_amp - self.vis_amp) < 0.02:
+            self.vis_amp = float(self.disp_amp)
+        if abs(self.disp_freq - self.vis_freq) < 0.02:
+            self.vis_freq = float(self.disp_freq)
 
     # ---------------- drawing ----------------
     def build_points(self, shape, amp, freq, t, seed):
@@ -489,7 +474,7 @@ class Game:
         """Stretches where your wave and the target coincide."""
         w, mid = self.crt.w, self.crt.h / 2
         thr = ALIGN_THRESHOLD * self.amp_px / 10.0
-        ua, uf = self.disp_amp / 10, self.disp_freq / 10
+        ua, uf = self.vis_amp / 10, self.vis_freq / 10
         runs, run = [], []
         for px in range(0, w + 1):
             vt = wave_val(tgt[0], tgt[1] / 10, tgt[2] / 10, px, w, t, self.amp_px)
@@ -543,7 +528,7 @@ class Game:
         tgt = LEVELS[self.level] if playing else None
         if playing:
             self.draw_beam(self.build_points(tgt[0], tgt[1] / 10, tgt[2] / 10, t, 1.3), AMBER, AMBER_CORE)
-        self.draw_beam(self.build_points(self.shape, self.disp_amp / 10, self.disp_freq / 10, t, 0.0),
+        self.draw_beam(self.build_points(self.shape, self.vis_amp / 10, self.vis_freq / 10, t, 0.0),
                        CYAN, CYAN_CORE)
         if playing:
             for run in self.align_runs(t, tgt):
