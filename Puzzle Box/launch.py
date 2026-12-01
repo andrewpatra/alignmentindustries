@@ -39,7 +39,7 @@ def set_display(enabled):
 
 
 def start_app(name, path):
-    env = dict(os.environ, WAVE_MATCH_READY_FILE=READY_FILE)
+    env = dict(os.environ, WAVE_MATCH_READY_FILE=READY_FILE, LAUNCHER_PID=str(os.getpid()))
     process = subprocess.Popen([sys.executable, path], start_new_session=True, env=env)
     print(f"Started {name} (PID {process.pid})", flush=True)
     return (name, process)
@@ -150,7 +150,12 @@ def main():
                 set_display(True)
 
 
+def _terminate(signum, frame):
+    raise KeyboardInterrupt  # lets main()'s finally block stop the apps and restore the display
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _terminate)  # sent by keypad.py on the exit code
     try:
         main()
     except KeyboardInterrupt:
