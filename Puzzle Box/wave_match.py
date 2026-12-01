@@ -47,7 +47,7 @@ FREQ_PINS = (27, 21)
 # Swap the numbers if a position selects the wrong wave. None = position unused.
 # These avoid the encoder pins (17/18/27/21), the launcher microswitch (24),
 # the MOSFET outputs (13/26) and I2C (2/3) used by the other scripts.
-SHAPE_SWITCH_PINS = {"sine": 5, "square": 6, "saw": 16}
+SHAPE_SWITCH_PINS = {"sine": 5, "square": 16, "saw": 6}
 ENCODER_BOUNCE = 0.002    # seconds; filters contact bounce on the encoders (raise to 0.005 if still noisy)
 RESTART_BUTTON_PIN = None  # optional button (to GND) that restarts from the final screen
 
@@ -614,11 +614,21 @@ class Game:
 
     def run(self):
         running = True
+        first_frame = True
         while running:
             now = time.time()
             running = self.handle_events()
             self.update(now)
             self.draw(now - self.t0)
+            if first_frame:
+                first_frame = False
+                self.intro_start = time.time()  # intro timer starts once the screen is really drawn
+                ready = os.environ.get("WAVE_MATCH_READY_FILE")
+                if ready:  # tell the launcher it can turn the display on now
+                    try:
+                        open(ready, "w").close()
+                    except OSError:
+                        pass
             self.clock.tick(FPS)
         pygame.quit()
 
